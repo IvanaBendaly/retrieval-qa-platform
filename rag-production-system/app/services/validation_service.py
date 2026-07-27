@@ -13,6 +13,7 @@ ALLOWED_EXTENSIONS = {
 }
 
 MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024 # 20 MB
+CHUNK_SIZE = 5 * 1024 * 1024
 
 class FileValidationError(Exception):
     pass
@@ -25,13 +26,24 @@ async def validate_uploaded_file(file: UploadFile) -> None:
     if not extension or extension not in ALLOWED_EXTENSIONS:
         raise FileValidationError(f"Unsupported file type '{extension}'. Extension must be one of the following '{sorted(ALLOWED_EXTENSIONS)} ")
 
-    contents = await file.read()
+    # contents = await file.read()
 
-    if len(contents) == 0:
+    # if len(contents) == 0:
+    #     raise FileValidationError(" file empty ")
+
+    # if len(contents) >  MAX_FILE_SIZE_BYTES:
+    #     raise FileValidationError(" file very big ")
+
+    total = 0
+
+    while chunk := await file.read(CHUNK_SIZE):
+        total += len(chunk)
+
+        if total > MAX_FILE_SIZE_BYTES:
+            raise FileValidationError()
+
+    if total == 0:
         raise FileValidationError(" file empty ")
-
-    if len(contents) >  MAX_FILE_SIZE_BYTES:
-        raise FileValidationError(" file very big ")
 
     # Resetting pointer
     await file.seek(0)
