@@ -5,7 +5,7 @@ from uuid import uuid4
 from fastapi import UploadFile
 
 from app.core.file_utils import ensure_directory_exists
-from app.schemas.documents import DocumentUploadResponse
+from app.schemas.documents import StoredDocument
 from app.services.validation_service import (
     EmptyFileError,
     FileTooLargeError,
@@ -22,7 +22,7 @@ UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024  # 1 MB
 
 async def save_uploaded_file(
     file: UploadFile,
-) -> DocumentUploadResponse:
+) -> StoredDocument:
     extension = validate_file_metadata(file)
 
     ensure_directory_exists(RAW_DATA_DIR)
@@ -55,13 +55,13 @@ async def save_uploaded_file(
 
         temporary_path.replace(final_path)
 
-        return DocumentUploadResponse(
+        return StoredDocument(
             document_id=document_id,
             original_filename=file.filename,
             stored_filename=stored_filename,
             size_bytes=total_bytes,
             content_hash=sha256.hexdigest(),
-            status="uploaded",
+            final_path=final_path,
         )
 
     except Exception:
