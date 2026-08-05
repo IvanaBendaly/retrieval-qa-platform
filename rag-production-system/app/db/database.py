@@ -2,17 +2,20 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-
+from app.core.file_utils import ensure_directory_exists
 
 DATABASE_PATH = Path("data/rag.db")
 
 
 def connect(database_path: Path | None = None) -> sqlite3.Connection:
     """Open a SQLite connection with foreign-key enforcement enabled."""
+    ensure_directory_exists(DATABASE_PATH)
     path = database_path or DATABASE_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
+    # ENABLES the ability to call a row by its name for iexample row["original_name"]
     connection.row_factory = sqlite3.Row
+    # enables the ability of foreign keys
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
 

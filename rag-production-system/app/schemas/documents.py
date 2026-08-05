@@ -7,7 +7,7 @@ from app.schemas.extraction import ExtractionResult
 
 class StoredDocument(BaseModel):
     document_id: UUID
-    original_dilename: str
+    original_filename: str
     stored_filename: str
     size_bytes: int
     content_hash: str
