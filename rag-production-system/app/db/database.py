@@ -9,9 +9,8 @@ DATABASE_PATH = Path("data/rag.db")
 
 def connect(database_path: Path | None = None) -> sqlite3.Connection:
     """Open a SQLite connection with foreign-key enforcement enabled."""
-    ensure_directory_exists(DATABASE_PATH)
     path = database_path or DATABASE_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_directory_exists(path.parent)
     connection = sqlite3.connect(path)
     # ENABLES the ability to call a row by its name for iexample row["original_name"]
     connection.row_factory = sqlite3.Row
@@ -50,7 +49,7 @@ def initialize_database(database_path: Path | None = None) -> None:
                 content_hash TEXT NOT NULL UNIQUE,
                 storage_path TEXT NOT NULL,
                 status TEXT NOT NULL CHECK (
-                    status IN ('uploaded', 'extracted', 'extraction_failed')
+                    status IN ('uploaded', 'processing', 'extracted', 'extraction_failed')
                 ),
                 title TEXT,
                 author TEXT,
@@ -65,6 +64,7 @@ def initialize_database(database_path: Path | None = None) -> None:
                 text TEXT NOT NULL CHECK (length(text) > 0),
                 page_number INTEGER CHECK (page_number >= 1),
                 section_title TEXT,
+                unit_type TEXT NOT NULL DEFAULT 'paragraph',
                 FOREIGN KEY (document_id) REFERENCES documents(id)
                     ON DELETE CASCADE,
                 UNIQUE (document_id, unit_index)
@@ -74,3 +74,6 @@ def initialize_database(database_path: Path | None = None) -> None:
                 ON extracted_units(document_id);
             """
         )
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(extracted_units)")}
+        if "unit_type" not in columns:
+            connection.execute("ALTER TABLE extracted_units ADD COLUMN unit_type TEXT NOT NULL DEFAULT 'paragraph'")

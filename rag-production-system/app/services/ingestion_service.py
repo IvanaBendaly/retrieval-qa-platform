@@ -1,25 +1,51 @@
+from pathlib import Path
+from uuid import UUID
+
 from fastapi import UploadFile
 
-from app.schemas.documents import DocumentUploadResponse
+from app.parsers.base import ParserError
+from app.repositories.document_repo import (
+    create_document, delete_document_record, get_document, get_storage_path,
+    mark_extraction_failed, mark_processing, save_extraction,
+)
+from app.schemas.documents import DocumentDetail, DocumentUploadResponse
 from app.services.extraction_service import extract_document
 from app.services.storage_service import save_uploaded_file
-from app.repositories.document_repo import create_document, save_extraction
 
-async def ingest_uploaded_document(
-    file: UploadFile,
-) -> DocumentUploadResponse:
+
+async def ingest_uploaded_document(file: UploadFile) -> DocumentUploadResponse:
     stored = await save_uploaded_file(file)
-    create_document(stored)
+    try:
+        create_document(stored)
+    except Exception:
+        stored.final_path.unlink(missing_ok=True)
+        raise
+    mark_processing(stored.document_id)
+    try:
+        extraction = extract_document(stored.final_path)
+        save_extraction(stored.document_id, extraction)
+        return DocumentUploadResponse(**stored.model_dump(exclude={"final_path"}), status="extracted", extraction=extraction)
+    except ParserError as error:
+        mark_extraction_failed(stored.document_id, str(error))
+        return DocumentUploadResponse(**stored.model_dump(exclude={"final_path"}), status="extraction_failed", error=str(error))
 
-    extraction = extract_document(stored.final_path)
-    save_extraction(stored.document_id, extraction)
 
-    return DocumentUploadResponse(
-        document_id=stored.document_id,
-        original_filename=stored.original_filename,
-        stored_filename=stored.stored_filename,
-        size_bytes=stored.size_bytes,
-        content_hash=stored.content_hash,
-        status="extracted",
-        extraction=extraction,
-    )
+# Backwards-compatible name retained for existing integrations.
+ingest_uploaded_file = ingest_uploaded_document
+
+
+def reprocess_document(document_id: UUID) -> DocumentDetail:
+    path = Path(get_storage_path(document_id))
+    if not path.is_file():
+        mark_extraction_failed(document_id, "Stored source file is missing.")
+        return get_document(document_id)
+    mark_processing(document_id)
+    try:
+        save_extraction(document_id, extract_document(path))
+    except ParserError as error:
+        mark_extraction_failed(document_id, str(error))
+    return get_document(document_id)
+
+
+def delete_document(document_id: UUID) -> None:
+    Path(delete_document_record(document_id)).unlink(missing_ok=True)

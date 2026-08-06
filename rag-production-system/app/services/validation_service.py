@@ -7,8 +7,10 @@ ALLOWED_EXTENSIONS = {
     ".pdf",
     ".txt",
     ".md",
+    ".markdown",
     ".docx",
     ".html",
+    ".htm",
     ".csv",
     ".json",
 }

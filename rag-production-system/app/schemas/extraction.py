@@ -7,6 +7,7 @@ class ExtractedTextUnit(BaseModel):
     unit_index: int = Field(ge=0)
     page_number: int | None = Field(default=None, ge=1)
     section_title: str | None = None
+    unit_type: str = "paragraph"
 
 
 class ExtractionResult(BaseModel):
@@ -15,6 +16,7 @@ class ExtractionResult(BaseModel):
     units: list[ExtractedTextUnit] = Field(min_length=1)
     title: str | None = None
     author: str | None = None
+    metadata: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
 
     @property
     def text(self) -> str:

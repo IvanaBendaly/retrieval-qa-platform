@@ -1,4 +1,7 @@
+from pathlib import Path
 from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import health, documents
 
@@ -9,3 +12,10 @@ app = FastAPI(
 
 app.include_router(health.router, prefix="/health", tags=["Health"])
 app.include_router(documents.router, prefix="/documents", tags=["Documents"])
+
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+@app.get("/", include_in_schema=False)
+def upload_dashboard():
+    return FileResponse(STATIC_DIR / "index.html")

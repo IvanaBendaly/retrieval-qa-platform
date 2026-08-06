@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Knowledge Base · Documents</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main>
+    <header><div><span class="eyebrow">RAG KNOWLEDGE BASE</span><h1>Documents</h1><p>Upload source material and monitor text extraction.</p></div><button id="choose">＋ Add documents</button></header>
+    <input id="picker" type="file" multiple accept=".pdf,.txt,.md,.markdown,.docx,.html,.htm,.csv,.json" hidden>
+    <section id="dropzone" class="dropzone"><div class="upload-icon">⇧</div><h2>Drop documents here</h2><p>or click to browse · PDF, TXT, Markdown, DOCX, HTML, CSV, JSON · max 20 MB</p></section>
+    <section id="queue" class="queue" hidden><div class="section-title"><h2>Uploads</h2><button class="text-button" id="clear">Clear finished</button></div><div id="queue-items"></div></section>
+    <section class="library"><div class="section-title"><div><h2>Document library</h2><p id="count">Loading…</p></div><button class="icon-button" id="refresh" title="Refresh">↻</button></div><div id="documents" class="documents"></div></section>
+  </main>
+  <template id="upload-template"><article class="upload-row"><div class="file-icon"></div><div class="file-info"><strong></strong><small></small><div class="progress"><i></i></div></div><span class="badge"></span></article></template>
+  <script src="/static/app.js"></script>
+</body></html>
