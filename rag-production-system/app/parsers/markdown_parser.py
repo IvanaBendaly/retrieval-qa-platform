@@ -9,7 +9,6 @@ HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 
 
 class MarkdownParser(BaseParser):
-    """Extract Markdown text while retaining ATX heading boundaries."""
 
     def parse(self, file_path: Path) -> ExtractionResult:
         try:
