@@ -4,17 +4,10 @@ from io import BytesIO
 from difflib import SequenceMatcher
 import re
 import fitz
-import pypdfium2
 import pytesseract
 from PIL import Image
-from pypdf import PdfReader
 
-
-from app.parsers.base import (
-    BaseParser,
-    EmptyExtractedTextError,
-    ParserError,
-)
+from app.parsers.base import BaseParser
 from app.schemas.extraction import (
     ExtractedTextUnit,
     ExtractionResult,
@@ -34,23 +27,12 @@ class PdfParser(BaseParser):
     MIN_MEANINGFUL_IMAGE_HEIGHT = 80
 
     def parse(self, file_path: Path) -> ExtractionResult:
-        if not file_path.exists():
-            raise ParserError(
-                f"PDF '{file_path.name}' does not exist."
-            )
-        try:
+        self.ensure_source_exists(file_path, "pdf")
+        with self.wrap_parse_errors(file_path, "pdf"):
             units, metadata = self._parse_with_pymupdf(file_path)
-        except Exception as error:
-            raise ParserError(
-                f"Could not extract PDF '{file_path.name}': {error}"
-            ) from error
+            units = self.finalize_units(units, file_path, "pdf")
 
-        if not units:
-            raise EmptyExtractedTextError(
-                f"PDF '{file_path.name}' contains no readable text."
-            )
-
-        return ExtractionResult(
+        return self.finalize_result(ExtractionResult(
             document_type="pdf",
             units=units,
             title=metadata.get("title"),
@@ -58,8 +40,9 @@ class PdfParser(BaseParser):
             metadata={
                 "page_count": metadata.get("page_count"),
                 "ocr_image_count": metadata.get("ocr_image_count", 0),
+                "ocr_page_count": metadata.get("ocr_page_count", 0),
             },
-        )
+        ), file_path)
 
     def _parse_with_pymupdf(
         self,
@@ -68,14 +51,16 @@ class PdfParser(BaseParser):
 
         document = fitz.open(file_path)
         try:
-            # we need to keep adding temporary information 
             items: list[_PdfItem] = []
             ocr_image_count = 0
+            ocr_page_count = 0
 
             for page_index, page in enumerate(document):
                 page_number = page_index + 1
                 page_rect = page.rect
                 page_area = max(page_rect.width * page_rect.height, 1)
+                page_items: list[_PdfItem] = []
+                page_has_native_text = False
 
                 for block in page.get_text("dict").get("blocks", []):
                     bbox = self._bbox(block.get("bbox"))
@@ -84,12 +69,28 @@ class PdfParser(BaseParser):
                     if block_type == 0:
                         text = self._text_from_block(block)
                         if text:
-                            items.append(_PdfItem(text, page_number, "paragraph", bbox))
+                            page_has_native_text = True
+                            page_items.append(_PdfItem(text, page_number, "paragraph", bbox))
                     elif block_type == 1 and self._is_meaningful_image(block, page_area):
                         text = self._ocr_image_block(block, page).strip()
-                        if text and not self._is_duplicate_text(text, [item.text for item in items]):
+                        if text and not self._is_duplicate_text(text, [item.text for item in page_items]):
                             ocr_image_count += 1
-                            items.append(_PdfItem(text, page_number, "image_ocr", bbox))
+                            page_items.append(_PdfItem(text, page_number, "image_ocr", bbox))
+
+                if not page_has_native_text and not page_items:
+                    text = self._ocr_page(page).strip()
+                    if text:
+                        ocr_page_count += 1
+                        page_items.append(
+                            _PdfItem(
+                                text,
+                                page_number,
+                                "image_ocr",
+                                tuple(page.rect),
+                            )
+                        )
+
+                items.extend(page_items)
 
             items.sort(key=lambda item: (item.page_number, item.bbox[1], item.bbox[0]))
             units = self._items_to_units(items)
@@ -99,6 +100,7 @@ class PdfParser(BaseParser):
                 "author": metadata.get("author"),
                 "page_count": document.page_count,
                 "ocr_image_count": ocr_image_count,
+                "ocr_page_count": ocr_page_count,
             }
         finally:
             document.close()
@@ -150,10 +152,16 @@ class PdfParser(BaseParser):
             image = Image.open(BytesIO(pixmap.tobytes("png")))
         return pytesseract.image_to_string(image) or ""
 
+    def _ocr_page(self, page) -> str:
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(2, 2))
+        image = Image.open(BytesIO(pixmap.tobytes("png")))
+        return pytesseract.image_to_string(image) or ""
+
     def _items_to_units(self, items: list[_PdfItem]) -> list[ExtractedTextUnit]:
         units: list[ExtractedTextUnit] = []
-        accepted_texts: list[str] = []
+        accepted_texts_by_page: dict[int, list[str]] = {}
         for item in items:
+            accepted_texts = accepted_texts_by_page.setdefault(item.page_number, [])
             if self._is_duplicate_text(item.text, accepted_texts):
                 continue
             accepted_texts.append(item.text)
@@ -184,4 +192,4 @@ class PdfParser(BaseParser):
 
     @staticmethod
     def _normalize_text(text: str) -> str:
-        return re.sub(r"\s+", " ", text).strip().casefold()
+        return re.sub(r"\s+", " ", BaseParser.normalize_text(text)).casefold()

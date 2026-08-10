@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field
 
+SourceLocationValue = str | int | float | bool | None
+
 
 class ExtractedTextUnit(BaseModel):
 
@@ -8,6 +10,7 @@ class ExtractedTextUnit(BaseModel):
     page_number: int | None = Field(default=None, ge=1)
     section_title: str | None = None
     unit_type: str = "paragraph"
+    source_location: dict[str, SourceLocationValue] = Field(default_factory=dict)
 
 
 class ExtractionResult(BaseModel):

@@ -1,4 +1,5 @@
 import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -24,6 +25,7 @@ async def save_uploaded_file(
     file: UploadFile,
 ) -> StoredDocument:
     extension = validate_file_metadata(file)
+    document_type = extension.lstrip(".")
 
     ensure_directory_exists(RAW_DATA_DIR)
     ensure_directory_exists(TEMP_DATA_DIR)
@@ -59,9 +61,11 @@ async def save_uploaded_file(
             document_id=document_id,
             original_filename=file.filename,
             stored_filename=stored_filename,
+            document_type=document_type,
             size_bytes=total_bytes,
             content_hash=sha256.hexdigest(),
             final_path=final_path,
+            uploaded_at=datetime.now(timezone.utc),
         )
 
     except Exception:

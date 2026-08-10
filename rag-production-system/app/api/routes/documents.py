@@ -19,7 +19,7 @@ router = APIRouter()
 def _http_error(error: Exception) -> HTTPException:
     if isinstance(error, DocumentNotFoundError): code = status.HTTP_404_NOT_FOUND
     elif isinstance(error, DuplicateDocumentError): code = status.HTTP_409_CONFLICT
-    elif isinstance(error, FileTooLargeError): code = status.HTTP_403_FORBIDDEN
+    elif isinstance(error, FileTooLargeError): code = status.HTTP_413_CONTENT_TOO_LARGE
     elif isinstance(error, UnsupportedFileTypeError): code = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
     elif isinstance(error, FileValidationError): code = status.HTTP_400_BAD_REQUEST
     else:

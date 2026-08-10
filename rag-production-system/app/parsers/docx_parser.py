@@ -3,7 +3,7 @@ from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 from xml.etree import ElementTree
 
-from app.parsers.base import BaseParser, EmptyExtractedTextError, ParserError
+from app.parsers.base import BaseParser
 from app.schemas.extraction import ExtractedTextUnit, ExtractionResult
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -17,7 +17,12 @@ XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 class DocxParser(BaseParser):
     def parse(self, file_path: Path) -> ExtractionResult:
-        try:
+        self.ensure_source_exists(file_path, "docx")
+        with self.wrap_parse_errors(
+            file_path,
+            "docx",
+            (BadZipFile, KeyError, ElementTree.ParseError, OSError),
+        ):
             with ZipFile(file_path) as archive:
                 document_root = self._read_xml(archive, "word/document.xml")
                 relationships = self._read_relationships(
@@ -34,16 +39,9 @@ class DocxParser(BaseParser):
                 units.extend(self._extract_named_parts(archive, "header"))
                 units.extend(self._extract_named_parts(archive, "footer"))
                 units.extend(self._extract_footnotes(archive))
-        except (BadZipFile, KeyError, ElementTree.ParseError, OSError) as error:
-            raise ParserError(f"Could not read DOCX '{file_path.name}'.") from error
+            units = self.finalize_units(units, file_path, "docx")
 
-        units = self._renumber_units([unit for unit in units if unit.text.strip()])
-        if not units:
-            raise EmptyExtractedTextError(
-                f"DOCX '{file_path.name}' contains no readable text."
-            )
-
-        return ExtractionResult(
+        return self.finalize_result(ExtractionResult(
             document_type="docx",
             units=units,
             title=metadata.get("title"),
@@ -59,7 +57,7 @@ class DocxParser(BaseParser):
                     1 for unit in units if unit.unit_type == "image_ocr"
                 ),
             },
-        )
+        ), file_path)
 
     def _extract_named_parts(
         self,
@@ -251,7 +249,7 @@ class DocxParser(BaseParser):
                 collect(child)
 
         collect(paragraph)
-        return cls._clean_text("".join(parts))
+        return cls.normalize_text("".join(parts))
 
     @classmethod
     def _cell_text(cls, cell: ElementTree.Element) -> str:
@@ -259,7 +257,7 @@ class DocxParser(BaseParser):
             cls._paragraph_text(paragraph)
             for paragraph in cell.findall(f"{W}p")
         ]
-        return cls._clean_text(" ".join(text for text in paragraphs if text))
+        return cls.normalize_text(" ".join(text for text in paragraphs if text))
 
     @staticmethod
     def _paragraph_style(paragraph: ElementTree.Element) -> str | None:
@@ -309,15 +307,3 @@ class DocxParser(BaseParser):
         if target.startswith("word/"):
             return target
         return f"word/{target}"
-
-    @staticmethod
-    def _clean_text(text: str) -> str:
-        lines = [" ".join(line.split()) for line in text.splitlines()]
-        return "\n".join(line for line in lines if line).strip()
-
-    @staticmethod
-    def _renumber_units(units: list[ExtractedTextUnit]) -> list[ExtractedTextUnit]:
-        return [
-            unit.model_copy(update={"unit_index": index})
-            for index, unit in enumerate(units)
-        ]

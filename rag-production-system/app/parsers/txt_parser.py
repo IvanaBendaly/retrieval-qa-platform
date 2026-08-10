@@ -1,30 +1,34 @@
 from pathlib import Path
 
-from app.parsers.base import BaseParser, EmptyExtractedTextError, ParserError
+from app.parsers.base import BaseParser, ParserError
 from app.schemas.extraction import ExtractedTextUnit, ExtractionResult
 
 
 class TxtParser(BaseParser):
+    MAX_EXTRACTED_CHARACTERS = 1_000_000
 
     def parse(self, file_path: Path) -> ExtractionResult:
-        text, encoding = self.read_text_with_fallback(file_path)
-        cleaned_text = text.strip()
-
-        if not cleaned_text:
-            raise EmptyExtractedTextError(
-                f"Plain-text file '{file_path.name}' "
-                "contains no readable text."
+        self.ensure_source_exists(file_path, "txt")
+        with self.wrap_parse_errors(file_path, "txt"):
+            text, encoding = self.read_text_with_fallback(file_path)
+            was_truncated = len(text) > self.MAX_EXTRACTED_CHARACTERS
+            text = text[: self.MAX_EXTRACTED_CHARACTERS]
+            units = self.finalize_units(
+                [ExtractedTextUnit(text=text, unit_index=0)],
+                file_path,
+                "txt",
             )
 
-        return ExtractionResult(
+        return self.finalize_result(ExtractionResult(
             document_type="txt",
-            units=[
-                ExtractedTextUnit(
-                    text=cleaned_text,
-                    unit_index=0,
-                )
-            ],
-        )
+            units=units,
+            metadata={
+                "encoding": encoding,
+                "character_count": len(units[0].text),
+                "truncated": was_truncated,
+                "max_extracted_characters": self.MAX_EXTRACTED_CHARACTERS,
+            },
+        ), file_path)
 
     def read_text_with_fallback(self, file_path: Path) -> tuple[str, str]:
         try:
