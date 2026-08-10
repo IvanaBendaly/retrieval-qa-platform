@@ -17,26 +17,27 @@ router = APIRouter()
 
 
 def _http_error(error: Exception) -> HTTPException:
-    if isinstance(error, DocumentNotFoundError): code = 404
-    elif isinstance(error, DuplicateDocumentError): code = 409
-    elif isinstance(error, FileTooLargeError): code = 413
-    elif isinstance(error, UnsupportedFileTypeError): code = 415
-    elif isinstance(error, FileValidationError): code = 400
+    if isinstance(error, DocumentNotFoundError): code = status.HTTP_404_NOT_FOUND
+    elif isinstance(error, DuplicateDocumentError): code = status.HTTP_409_CONFLICT
+    elif isinstance(error, FileTooLargeError): code = status.HTTP_403_FORBIDDEN
+    elif isinstance(error, UnsupportedFileTypeError): code = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+    elif isinstance(error, FileValidationError): code = status.HTTP_400_BAD_REQUEST
     else:
         logger.exception("Unexpected document operation failure")
-        code = 500
-    return HTTPException(code, str(error) if code != 500 else "An unexpected document error occurred.")
+        code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    return HTTPException(code, str(error) if code != status.HTTP_500_INTERNAL_SERVER_ERROR else "An unexpected document error occurred.")
 
 
-@router.post("/upload", response_model=DocumentUploadResponse, status_code=201)
+@router.post("/upload", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(file: UploadFile = File(...)):
-    try: return await ingest_uploaded_document(file)
+    try:
+        return await ingest_uploaded_document(file)
     except Exception as error: raise _http_error(error) from error
 
 
-@router.post("/batch", response_model=BatchUploadResponse, status_code=207)
+@router.post("/batch", response_model=BatchUploadResponse, status_code=status.HTTP_207_MULTI_STATUS)
 async def batch_upload(files: list[UploadFile] = File(...)):
-    if not files: raise HTTPException(400, "At least one file is required.")
+    if not files: raise HTTPException(status.HTTP_400_BAD_REQUEST, "At least one file is required.")
     items = []
     for file in files:
         try:
@@ -67,7 +68,7 @@ def reprocess(document_id: UUID):
     except Exception as error: raise _http_error(error) from error
 
 
-@router.delete("/{document_id}", status_code=204)
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 def remove(document_id: UUID):
     try: delete_document(document_id)
     except Exception as error: raise _http_error(error) from error

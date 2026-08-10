@@ -1,5 +1,5 @@
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from app.core.file_utils import ensure_directory_exists
@@ -8,7 +8,6 @@ DATABASE_PATH = Path("data/rag.db")
 
 
 def connect(database_path: Path | None = None) -> sqlite3.Connection:
-    """Open a SQLite connection with foreign-key enforcement enabled."""
     path = database_path or DATABASE_PATH
     ensure_directory_exists(path.parent)
     connection = sqlite3.connect(path)
@@ -22,8 +21,7 @@ def connect(database_path: Path | None = None) -> sqlite3.Connection:
 @contextmanager
 def database_session(
     database_path: Path | None = None,
-) -> Iterator[sqlite3.Connection]:
-    """Commit a unit of work, or roll it back when an operation fails."""
+) -> Generator[sqlite3.Connection, None, None]:
     connection = connect(database_path)
     try:
         yield connection
@@ -36,7 +34,6 @@ def database_session(
 
 
 def initialize_database(database_path: Path | None = None) -> None:
-    """Create the minimal ingestion tables when they do not yet exist."""
     with database_session(database_path) as connection:
         connection.executescript(
             """

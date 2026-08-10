@@ -21,5 +21,4 @@ class BaseParser(ABC):
 
     @abstractmethod
     def parse(self, file_path: Path) -> ExtractionResult:
-        """Extract normalized text units and metadata from ``file_path``."""
         raise NotImplementedError

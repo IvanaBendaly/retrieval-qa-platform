@@ -5,25 +5,15 @@ from app.schemas.extraction import ExtractedTextUnit, ExtractionResult
 
 
 class TxtParser(BaseParser):
-    """Extract UTF-8 text from a plain-text document."""
 
     def parse(self, file_path: Path) -> ExtractionResult:
-        try:
-            text = file_path.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError as error:
-            raise ParserError(
-                f"Plain-text file '{file_path.name}' is not valid UTF-8."
-            ) from error
-        except OSError as error:
-            raise ParserError(
-                f"Could not read plain-text file '{file_path.name}'."
-            ) from error
-
+        text, encoding = self.read_text_with_fallback(file_path)
         cleaned_text = text.strip()
 
         if not cleaned_text:
             raise EmptyExtractedTextError(
-                f"Plain-text file '{file_path.name}' contains no readable text."
+                f"Plain-text file '{file_path.name}' "
+                "contains no readable text."
             )
 
         return ExtractionResult(
@@ -34,4 +24,23 @@ class TxtParser(BaseParser):
                     unit_index=0,
                 )
             ],
+        )
+
+    def read_text_with_fallback(self, file_path: Path) -> tuple[str, str]:
+        try:
+            data = file_path.read_bytes()
+        except OSError as error:
+            raise ParserError(
+                f"Could not read text file '{file_path.name}'."
+            ) from error
+
+        for encoding in ("utf-8-sig", "windows-1252"):
+            try:
+                text = data.decode(encoding)
+                return text, encoding
+            except UnicodeDecodeError:
+                continue
+
+        raise ParserError(
+            f"Could not decode text file '{file_path.name}'."
         )
