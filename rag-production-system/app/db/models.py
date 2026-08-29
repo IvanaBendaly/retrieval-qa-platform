@@ -148,6 +148,19 @@ class Source(TimestampMixin, Base):
     )
 
 
+class ContentBlob(Base):
+    __tablename__ = "content_blobs"
+    __table_args__ = (
+        CheckConstraint("length(content_hash) = 64", name="ck_content_blob_sha256_length"),
+        CheckConstraint("size_bytes > 0", name="ck_content_blob_positive_size"),
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    storage_key: Mapped[str] = mapped_column(String(1024), nullable=False, unique=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    source_versions: Mapped[list["SourceVersion"]] = relationship(back_populates="content_blob")
+
+
 class SourceVersion(Base):
     __tablename__ = "source_versions"
     __table_args__ = (
@@ -162,6 +175,9 @@ class SourceVersion(Base):
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     blob_reference: Mapped[str | None] = mapped_column(String(2048))
+    content_blob_hash: Mapped[str | None] = mapped_column(
+        ForeignKey("content_blobs.content_hash", ondelete="RESTRICT")
+    )
     original_name: Mapped[str] = mapped_column(String(1024), nullable=False)
     original_path: Mapped[str] = mapped_column(String(2048), nullable=False)
     branch: Mapped[str | None] = mapped_column(String(255))
@@ -178,6 +194,7 @@ class SourceVersion(Base):
     failure_code: Mapped[str | None] = mapped_column(String(100))
     failure_reason: Mapped[str | None] = mapped_column(String(2000))
     source: Mapped[Source] = relationship(back_populates="versions", foreign_keys=[source_id])
+    content_blob: Mapped[ContentBlob | None] = relationship(back_populates="source_versions")
 
 
 @event.listens_for(SourceVersion, "before_update")
