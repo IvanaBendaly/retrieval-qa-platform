@@ -1,3 +1,0 @@
-{
-    "python.defaultInterpreterPath": "${workspaceFolder}\\rag-production-system\\.venv\\Scripts\\python.exe"
-}

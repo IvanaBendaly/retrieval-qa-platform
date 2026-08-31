@@ -2,8 +2,4 @@
 __pycache__/
 *.pyc
 .env
-data/raw/*
-data/extracted/*
 data/*.db
-!data/raw/.gitkeep
-!data/extracted/.gitkeep
