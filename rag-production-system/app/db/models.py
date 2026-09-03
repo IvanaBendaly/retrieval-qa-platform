@@ -73,6 +73,25 @@ class IngestionState(str, enum.Enum):
     FAILED = "failed"
 
 
+class IngestionMode(str, enum.Enum):
+    SINGLE = "single"
+    BATCH = "batch"
+
+
+class IngestionRunStatus(str, enum.Enum):
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    PARTIAL = "partial"
+    FAILED = "failed"
+
+
+class IngestionItemStatus(str, enum.Enum):
+    PENDING = "pending"
+    SUCCEEDED = "succeeded"
+    DUPLICATE = "duplicate"
+    FAILED = "failed"
+
+
 class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, onupdate=utc_now, nullable=False)
@@ -84,6 +103,9 @@ class Workspace(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     repositories: Mapped[list["Repository"]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
     sources: Mapped[list["Source"]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
+    ingestion_runs: Mapped[list["IngestionRun"]] = relationship(
+        back_populates="workspace", cascade="all, delete-orphan"
+    )
 
 
 class Repository(TimestampMixin, Base):
@@ -105,6 +127,7 @@ class Repository(TimestampMixin, Base):
     last_synced_commit_sha: Mapped[str | None] = mapped_column(String(64))
     workspace: Mapped[Workspace] = relationship(back_populates="repositories")
     sources: Mapped[list["Source"]] = relationship(back_populates="repository", viewonly=True)
+    ingestion_runs: Mapped[list["IngestionRun"]] = relationship(back_populates="repository", viewonly=True)
 
 
 class Source(TimestampMixin, Base):
@@ -195,6 +218,68 @@ class SourceVersion(Base):
     failure_reason: Mapped[str | None] = mapped_column(String(2000))
     source: Mapped[Source] = relationship(back_populates="versions", foreign_keys=[source_id])
     content_blob: Mapped[ContentBlob | None] = relationship(back_populates="source_versions")
+    ingestion_items: Mapped[list["IngestionItem"]] = relationship(back_populates="source_version")
+
+
+class IngestionRun(Base):
+    __tablename__ = "ingestion_runs"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["repository_id", "workspace_id"], ["repositories.id", "repositories.workspace_id"],
+            name="fk_ingestion_run_repository_workspace", ondelete="CASCADE",
+        ),
+        CheckConstraint("total_items >= 0", name="ck_ingestion_run_total_nonnegative"),
+        CheckConstraint("succeeded_items >= 0", name="ck_ingestion_run_succeeded_nonnegative"),
+        CheckConstraint("duplicate_items >= 0", name="ck_ingestion_run_duplicate_nonnegative"),
+        CheckConstraint("failed_items >= 0", name="ck_ingestion_run_failed_nonnegative"),
+        Index("ix_ingestion_runs_workspace_id", "workspace_id"),
+        Index("ix_ingestion_runs_repository_id", "repository_id"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False)
+    repository_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    mode: Mapped[IngestionMode] = mapped_column(Enum(IngestionMode, native_enum=False), nullable=False)
+    status: Mapped[IngestionRunStatus] = mapped_column(
+        Enum(IngestionRunStatus, native_enum=False), default=IngestionRunStatus.PROCESSING, nullable=False
+    )
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    total_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    succeeded_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    duplicate_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    workspace: Mapped[Workspace] = relationship(back_populates="ingestion_runs", foreign_keys=[workspace_id])
+    repository: Mapped[Repository | None] = relationship(back_populates="ingestion_runs", viewonly=True)
+    items: Mapped[list["IngestionItem"]] = relationship(
+        back_populates="run", cascade="all, delete-orphan", order_by="IngestionItem.created_at"
+    )
+
+
+class IngestionItem(Base):
+    __tablename__ = "ingestion_items"
+    __table_args__ = (
+        CheckConstraint("attempt_count >= 1", name="ck_ingestion_item_attempt_positive"),
+        Index("ix_ingestion_items_run_id", "run_id"),
+        Index("ix_ingestion_items_source_version_id", "source_version_id"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ingestion_runs.id", ondelete="CASCADE"), nullable=False)
+    candidate_locator: Mapped[str] = mapped_column(String(2048), nullable=False)
+    source_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sources.id", ondelete="SET NULL"))
+    source_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("source_versions.id", ondelete="SET NULL")
+    )
+    status: Mapped[IngestionItemStatus] = mapped_column(
+        Enum(IngestionItemStatus, native_enum=False), default=IngestionItemStatus.PENDING, nullable=False
+    )
+    attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(100))
+    failure_reason: Mapped[str | None] = mapped_column(String(2000))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    run: Mapped[IngestionRun] = relationship(back_populates="items")
+    source: Mapped[Source | None] = relationship()
+    source_version: Mapped[SourceVersion | None] = relationship(back_populates="ingestion_items")
 
 
 @event.listens_for(SourceVersion, "before_update")

@@ -3,6 +3,7 @@ import codecs
 import os
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from uuid import UUID
@@ -25,8 +26,8 @@ KIND_EXTENSIONS = {
     SourceKind.CODE: CODE_EXTENSIONS,
     SourceKind.TEST: CODE_EXTENSIONS,
     SourceKind.DOCUMENTATION: {".md", ".markdown", ".txt"},
-    SourceKind.LOG: {".log", ".txt"},
-    SourceKind.STACK_TRACE: {".log", ".trace", ".txt"},
+    SourceKind.LOG: {".json", ".log", ".txt"},
+    SourceKind.STACK_TRACE: {".json", ".log", ".trace", ".txt"},
     SourceKind.INCIDENT: {".json", ".md", ".markdown", ".txt"},
     SourceKind.RUNBOOK: {".md", ".markdown", ".txt"},
     SourceKind.COMMIT: {".json", ".txt"},
@@ -135,6 +136,13 @@ def ingest_source_content(
     stream: BinaryIO,
     *,
     max_size_bytes: int = DEFAULT_MAX_SIZE_BYTES,
+    branch: str | None = None,
+    commit_sha: str | None = None,
+    service: str | None = None,
+    environment: str | None = None,
+    source_created_at: datetime | None = None,
+    source_modified_at: datetime | None = None,
+    extra_metadata: dict | None = None,
 ) -> ContentIntakeResult:
     safe_name = normalize_filename(filename)
     source = session.get(Source, source_id)
@@ -176,6 +184,13 @@ def ingest_source_content(
             content_blob_hash=blob.content_hash,
             original_name=safe_name,
             original_path=source.locator,
+            branch=branch,
+            commit_sha=commit_sha,
+            service=service,
+            environment=environment,
+            source_created_at=source_created_at,
+            source_modified_at=source_modified_at,
+            extra_metadata=extra_metadata or {},
             ingestion_state=IngestionState.PENDING,
         )
         session.add(version)

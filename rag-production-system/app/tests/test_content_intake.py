@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sqlalchemy import create_engine, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.models import Base, ContentBlob, Source, SourceKind, SourceVersion, Workspace
@@ -139,6 +140,14 @@ class ContentIntakeTests(unittest.TestCase):
                 self.storage.put("blobs/sha256/aa/value", source)
         destination = self.storage.root / "blobs" / "sha256" / "aa"
         self.assertEqual(list(destination.iterdir()), [])
+
+    def test_metadata_failure_rolls_back_rows_and_new_blob(self):
+        with patch.object(self.session, "commit", side_effect=SQLAlchemyError("database unavailable")):
+            with self.assertRaises(Exception):
+                self._ingest(self.first, "payment.py", b"valid content")
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(ContentBlob)), 0)
+        self.assertEqual(self.session.scalar(select(func.count()).select_from(SourceVersion)), 0)
+        self.assertFalse(any(path.is_file() for path in self.storage.root.rglob("*")) if self.storage.root.exists() else False)
 
 
 if __name__ == "__main__":

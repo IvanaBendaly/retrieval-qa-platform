@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 
-from app.api.routes import repositories, workspaces
+from app.api.routes import ingestions, repositories, workspaces
 
 app = FastAPI(
     title="Production Knowledge System",
@@ -9,3 +9,4 @@ app = FastAPI(
 
 app.include_router(workspaces.router, prefix="/workspaces", tags=["Workspaces"])
 app.include_router(repositories.router, prefix="/repositories", tags=["Repositories"])
+app.include_router(ingestions.router, prefix="/ingestions", tags=["Ingestion"])

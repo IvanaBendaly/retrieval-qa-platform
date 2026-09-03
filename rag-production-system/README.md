@@ -1,6 +1,6 @@
 # Production Knowledge System
 
-This repository contains the current implementation through Slice 2.
+This repository contains the current implementation through Slice 3.
 
 ## Slice 1: domain identity and persistence
 
@@ -18,6 +18,12 @@ This repository contains the current implementation through Slice 2.
 - Injected blob-storage interface with a local filesystem implementation
 - Atomic cleanup when storage or persistence fails
 - Alembic migration for content blobs
+
+## Slice 3: direct and batch engineering source intake
+
+- Single and partial-success batch endpoints for files and typed JSON records
+- Conservative repository-file classification with explicit kind overrides
+- Traceable ingestion runs/items, source lookup/creation, and typed provenance metadata
 
 ## Setup
 
@@ -44,6 +50,8 @@ Current API endpoints:
 
 - `POST /workspaces`
 - `POST /repositories`
+- `POST /ingestions/files` and `POST /ingestions/files/batch`
+- `POST /ingestions/records` and `POST /ingestions/records/batch`
 - Interactive API documentation at `/docs`
 
 ## Testing
