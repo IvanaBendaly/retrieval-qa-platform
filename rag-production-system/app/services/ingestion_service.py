@@ -64,7 +64,7 @@ def classify_repository_file(locator: str) -> SourceKind:
         if parts.intersection({"incident", "incidents", "postmortem", "postmortems"}):
             return SourceKind.INCIDENT
         return SourceKind.DOCUMENTATION
-    if suffix == ".txt" and (name.startswith("readme") or parts.intersection({"doc", "docs", "documentation"})):
+    if suffix == ".txt":
         return SourceKind.DOCUMENTATION
     raise SourceClassificationError("Source kind could not be determined safely; provide an explicit source_kind.")
 
@@ -110,7 +110,6 @@ def _get_or_create_source(
         repository_filter,
         Source.source_kind == source_kind,
         Source.locator == locator,
-        Source.deleted_at.is_(None),
     ))
     if source is None:
         source = Source(
@@ -119,10 +118,18 @@ def _get_or_create_source(
         )
         session.add(source)
         session.flush()
+    if source.deleted_at is not None:
+        source.deleted_at = None
+        source.current_version_id = None
+        session.flush()
     return source
 
 
 def _error_details(error: Exception) -> tuple[str, str]:
+    if type(error).__name__ == "GitHubError":
+        return "GITHUB_ERROR", str(error)[:2000]
+    if isinstance(error, OSError):
+        return "IO_ERROR", "Content could not be read or stored; retry the item."
     if isinstance(error, SourceClassificationError):
         return "UNKNOWN_FILE_TYPE", str(error)
     if isinstance(error, UnsupportedContentError):
@@ -149,11 +156,14 @@ def _error_details(error: Exception) -> tuple[str, str]:
 def _complete_item(
     session: Session, item_id: UUID, *, status: IngestionItemStatus,
     source_id: UUID | None = None, source_version_id: UUID | None = None,
-    error: Exception | None = None,
+    error: Exception | None = None, outcome: str | None = None,
 ) -> None:
     item = session.get(IngestionItem, item_id)
     if item is None:
         raise IngestionPersistenceError("Ingestion item disappeared during processing.")
+    item.outcome = outcome
+    item.error_code = None
+    item.failure_reason = None
     item.status = status
     item.source_id = source_id
     item.source_version_id = source_version_id
@@ -174,7 +184,15 @@ def _finish_run(session: Session, run_id: UUID) -> IngestionRun:
     run.succeeded_items = sum(item.status == IngestionItemStatus.SUCCEEDED for item in run.items)
     run.duplicate_items = sum(item.status == IngestionItemStatus.DUPLICATE for item in run.items)
     run.failed_items = sum(item.status == IngestionItemStatus.FAILED for item in run.items)
-    if run.failed_items == run.total_items:
+    run.summary = {key: sum(item.outcome == key for item in run.items)
+                   for key in ("added", "changed", "unchanged")}
+    run.summary["failed"] = run.failed_items
+    if any(item.status in {IngestionItemStatus.PENDING, IngestionItemStatus.PROCESSING} for item in run.items):
+        run.status = IngestionRunStatus.PROCESSING
+        run.completed_at = None
+        session.commit()
+        return run
+    if run.total_items and run.failed_items == run.total_items:
         run.status = IngestionRunStatus.FAILED
     elif run.failed_items:
         run.status = IngestionRunStatus.PARTIAL
@@ -192,28 +210,40 @@ def _finish_run(session: Session, run_id: UUID) -> IngestionRun:
 
 def ingest_files(
     session: Session, storage: BlobStorage, workspace_id: UUID, repository_id: UUID | None,
-    candidates: list[tuple[FileCandidate, str, BinaryIO]], *, mode: IngestionMode | None = None,
+    candidates: list[tuple[FileCandidate, str, BinaryIO]], *, mode: IngestionMode | None = None, retry_item: IngestionItem | None = None,
+    extra_metadata: dict | None = None,
 ) -> IngestionRun:
     validate_ownership(session, workspace_id, repository_id)
     mode = mode or (IngestionMode.SINGLE if len(candidates) == 1 else IngestionMode.BATCH)
-    run = _create_run(session, workspace_id, repository_id, mode, (candidate.locator for candidate, _, _ in candidates))
-    for item, (candidate, filename, stream) in zip(run.items, candidates, strict=True):
+    if not 1 <= len(candidates) <= 1000:
+        raise ContentIntakeError("Supply between 1 and 1000 files.")
+    run = retry_item.run if retry_item else _create_run(session, workspace_id, repository_id, mode, (candidate.locator for candidate, _, _ in candidates))
+    items = [retry_item] if retry_item else run.items
+    for item, (candidate, filename, stream) in zip(items, candidates, strict=True):
         try:
+            item.candidate_data = candidate.model_dump(mode="json", exclude_none=True)
+            item.status = IngestionItemStatus.PROCESSING
+            item.processing_started_at = utc_now()
+            item.completed_at = None
+            session.commit()
             source_kind = candidate.source_kind or classify_repository_file(candidate.locator)
             if source_kind not in FILE_SOURCE_KINDS:
                 raise UnsupportedContentError(f"Source kind '{source_kind.value}' requires structured JSON intake.")
             source = _get_or_create_source(session, workspace_id, repository_id, source_kind, candidate.locator)
+            had_version = source.current_version_id is not None
             result = ingest_source_content(
                 session, storage, source.id, filename, stream,
                 branch=candidate.branch, commit_sha=candidate.commit_sha,
                 service=candidate.service, environment=candidate.environment,
                 source_created_at=candidate.source_created_at,
                 source_modified_at=candidate.source_modified_at,
+                extra_metadata=extra_metadata,
             )
             item_status = IngestionItemStatus.DUPLICATE if result.duplicate else IngestionItemStatus.SUCCEEDED
             _complete_item(
                 session, item.id, status=item_status, source_id=source.id,
                 source_version_id=result.source_version.id,
+                outcome="unchanged" if result.duplicate else ("changed" if had_version else "added"),
             )
         except Exception as error:
             session.rollback()
@@ -223,17 +253,29 @@ def ingest_files(
 
 def ingest_records(
     session: Session, storage: BlobStorage, workspace_id: UUID, repository_id: UUID | None,
-    records: list[StructuredRecord], *, mode: IngestionMode | None = None,
+    records: list[StructuredRecord], *, mode: IngestionMode | None = None, retry_item: IngestionItem | None = None,
 ) -> IngestionRun:
     validate_ownership(session, workspace_id, repository_id)
     mode = mode or (IngestionMode.SINGLE if len(records) == 1 else IngestionMode.BATCH)
-    run = _create_run(session, workspace_id, repository_id, mode, (record.locator for record in records))
-    for item, record in zip(run.items, records, strict=True):
+    if not 1 <= len(records) <= 1000:
+        raise ContentIntakeError("Supply between 1 and 1000 records.")
+    run = retry_item.run if retry_item else _create_run(session, workspace_id, repository_id, mode, (record.locator for record in records))
+    items = [retry_item] if retry_item else run.items
+    for item, record in zip(items, records, strict=True):
         try:
+            item.candidate_data = {"record": record.model_dump(mode="json", exclude_none=True)}
+            item.status = IngestionItemStatus.PROCESSING
+            item.processing_started_at = utc_now()
+            item.completed_at = None
+            session.commit()
             source = _get_or_create_source(
                 session, workspace_id, repository_id, record.source_kind, record.locator,
             )
-            content = record.model_dump_json(exclude_none=True).encode("utf-8")
+            had_version = source.current_version_id is not None
+            content = record.model_dump_json(exclude_none=True, exclude={
+                "locator", "branch", "commit_sha", "service", "environment",
+                "source_created_at", "source_modified_at",
+            }).encode("utf-8")
             metadata = record.model_dump(
                 mode="json", exclude_none=True,
                 exclude={
@@ -252,6 +294,7 @@ def ingest_records(
             _complete_item(
                 session, item.id, status=item_status, source_id=source.id,
                 source_version_id=result.source_version.id,
+                outcome="unchanged" if result.duplicate else ("changed" if had_version else "added"),
             )
         except Exception as error:
             session.rollback()

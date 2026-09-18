@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -33,7 +35,7 @@ def _commit(session: Session, entity):
 
 
 def create_workspace(session: Session, data: WorkspaceCreate) -> Workspace:
-    return _commit(session, Workspace(name=data.name))
+    return _commit(session, Workspace(name=data.name, description=data.description))
 
 
 def create_repository(session: Session, data: RepositoryCreate) -> Repository:
@@ -54,3 +56,14 @@ def create_repository(session: Session, data: RepositoryCreate) -> Repository:
         external_repository_id=data.external_repository_id,
         last_synced_commit_sha=data.last_synced_commit_sha,
     ))
+
+def find_workspace(session: Session, id: UUID) -> Workspace:
+    try:
+        workspace= session.get(Workspace, id)
+    except SQLAlchemyError as error :
+        raise DomainPersistenceError(
+            "The domain database op failed"
+        ) from error
+    if workspace is None:
+        raise WorkspaceNotFoundError( " Workspace not found")
+    return workspace

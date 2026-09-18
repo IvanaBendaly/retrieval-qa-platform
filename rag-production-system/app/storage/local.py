@@ -23,9 +23,9 @@ class LocalBlobStorage:
 
     def put(self, storage_key: str, source: Path) -> None:
         destination = self._path(storage_key)
-        destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.uploading")
         try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
             with source.open("rb") as reader, temporary.open("xb") as writer:
                 shutil.copyfileobj(reader, writer, length=1024 * 1024)
                 writer.flush()

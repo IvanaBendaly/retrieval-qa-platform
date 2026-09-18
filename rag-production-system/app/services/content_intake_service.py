@@ -2,17 +2,18 @@ import hashlib
 import codecs
 import os
 import tempfile
+import json
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.db.models import ContentBlob, IngestionState, Source, SourceKind, SourceVersion
+from app.db.models import ContentBlob, IngestionState, Source, SourceKind, SourceVersion, SourceEvent
 from app.storage.base import BlobStorage, StorageError
 
 
@@ -76,7 +77,7 @@ class ContentIntakeResult:
 
 
 def normalize_filename(filename: str) -> str:
-    if not filename or any(ord(character) < 32 for character in filename):
+    if not filename or any(ord(character) < 32 or character in ":<>|?*" for character in filename):
         raise InvalidFilenameError("Filename is missing or contains control characters.")
     normalized = filename.replace("\\", "/")
     path = PurePosixPath(normalized)
@@ -93,13 +94,16 @@ def _validate_extension(filename: str, source_kind: SourceKind) -> None:
 
 def _validate_text(path: Path) -> None:
     decoder = codecs.getincrementaldecoder("utf-8-sig")()
+    nonblank = False
     try:
         with path.open("rb") as content:
             while chunk := content.read(STREAM_CHUNK_SIZE):
                 if b"\x00" in chunk:
                     raise InvalidTextContentError("Text-oriented source contains binary null bytes.")
-                decoder.decode(chunk)
-            decoder.decode(b"", final=True)
+                nonblank = bool(decoder.decode(chunk).strip()) or nonblank
+            nonblank = bool(decoder.decode(b"", final=True).strip()) or nonblank
+        if not nonblank:
+            raise EmptyContentError("Content cannot be blank.")
     except UnicodeDecodeError as error:
         raise InvalidTextContentError("Text-oriented source must contain valid UTF-8 content.") from error
 
@@ -146,7 +150,7 @@ def ingest_source_content(
 ) -> ContentIntakeResult:
     safe_name = normalize_filename(filename)
     source = session.get(Source, source_id)
-    if source is None:
+    if source is None or source.deleted_at is not None:
         raise SourceNotFoundError("Source not found.")
     _validate_extension(safe_name, source.source_kind)
     staged_path, content_hash, size_bytes = _stage_stream(stream, max_size_bytes)
@@ -154,24 +158,39 @@ def ingest_source_content(
     stored_new_blob = False
     try:
         _validate_text(staged_path)
+        if Path(safe_name).suffix.lower() == ".json":
+            try:
+                with staged_path.open(encoding="utf-8-sig") as reader:
+                    record = json.load(reader)
+                if not isinstance(record, (dict, list)) or not record:
+                    raise ValueError()
+            except (ValueError, RecursionError) as error:
+                raise InvalidTextContentError("JSON evidence must be a nonempty JSON object or array.") from error
         existing_version = session.scalar(select(SourceVersion).where(
-            SourceVersion.source_id == source.id,
+            SourceVersion.id == source.current_version_id,
             SourceVersion.content_hash == content_hash,
         ))
         if existing_version is not None:
             blob = session.get(ContentBlob, existing_version.content_blob_hash)
             if blob is None:
                 raise ContentPersistenceError("Existing source version has no content blob.")
+            if not storage.exists(blob.storage_key):
+                storage.put(blob.storage_key, staged_path)
             return ContentIntakeResult(existing_version, blob, True)
 
         blob = session.get(ContentBlob, content_hash)
         if blob is None:
-            if not storage.exists(storage_key):
-                storage.put(storage_key, staged_path)
-                stored_new_blob = True
+            # Claim the database identity before publishing bytes. A competing writer
+            # cannot adopt a blob that this transaction may still need to remove.
             blob = ContentBlob(content_hash=content_hash, storage_key=storage_key, size_bytes=size_bytes)
             session.add(blob)
             session.flush()
+            if not storage.exists(storage_key):
+                storage.put(storage_key, staged_path)
+                stored_new_blob = True
+
+        if not storage.exists(blob.storage_key):
+            storage.put(blob.storage_key, staged_path)
 
         version_number = (session.scalar(select(func.max(SourceVersion.version_number)).where(
             SourceVersion.source_id == source.id
@@ -195,18 +214,32 @@ def ingest_source_content(
         )
         session.add(version)
         session.flush()
-        source.current_version = version
+        expected_generation = source.generation
+        changed = session.execute(update(Source).where(
+            Source.id == source.id, Source.generation == expected_generation,
+            Source.deleted_at.is_(None),
+        ).values(current_version_id=version.id, generation=expected_generation + 1),
+            execution_options={"synchronize_session": False})
+        if changed.rowcount != 1:
+            raise ContentPersistenceError("Source changed concurrently; retry ingestion.")
+        session.add(SourceEvent(source_id=source.id, version_id=version.id,
+                                generation=expected_generation + 1, action="updated"))
         session.commit()
+        session.expire(source)
         return ContentIntakeResult(version, blob, False)
     except (ContentIntakeError, StorageError):
-        session.rollback()
-        if stored_new_blob:
-            storage.delete(storage_key)
+        try:
+            if stored_new_blob:
+                storage.delete(storage_key)
+        finally:
+            session.rollback()
         raise
     except (IntegrityError, SQLAlchemyError) as error:
-        session.rollback()
-        if stored_new_blob:
-            storage.delete(storage_key)
+        try:
+            if stored_new_blob:
+                storage.delete(storage_key)
+        finally:
+            session.rollback()
         raise ContentPersistenceError("Content metadata could not be persisted.") from error
     finally:
         staged_path.unlink(missing_ok=True)

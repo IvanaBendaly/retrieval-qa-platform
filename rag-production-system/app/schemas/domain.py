@@ -8,6 +8,7 @@ from app.db.models import RepositoryProvider
 
 class WorkspaceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, min_length=1, max_length=255)
 
     @field_validator("name")
     @classmethod
@@ -20,6 +21,7 @@ class WorkspaceCreate(BaseModel):
 
 class WorkspaceRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
+    description: str | None
     id: UUID
     name: str
     created_at: datetime
@@ -35,6 +37,7 @@ class RepositoryCreate(BaseModel):
     default_branch: str = Field(min_length=1, max_length=255)
     external_repository_id: str = Field(min_length=1, max_length=255)
     last_synced_commit_sha: str | None = Field(default=None, min_length=7, max_length=64)
+
 
     @field_validator("owner", "name", "default_branch", "external_repository_id")
     @classmethod

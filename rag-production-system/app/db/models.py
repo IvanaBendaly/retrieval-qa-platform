@@ -86,6 +86,7 @@ class IngestionRunStatus(str, enum.Enum):
 
 
 class IngestionItemStatus(str, enum.Enum):
+    PROCESSING = "processing"
     PENDING = "pending"
     SUCCEEDED = "succeeded"
     DUPLICATE = "duplicate"
@@ -101,6 +102,7 @@ class Workspace(TimestampMixin, Base):
     __tablename__ = "workspaces"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    description: Mapped[str] = mapped_column(String(255), nullable=True)
     repositories: Mapped[list["Repository"]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
     sources: Mapped[list["Source"]] = relationship(back_populates="workspace", cascade="all, delete-orphan")
     ingestion_runs: Mapped[list["IngestionRun"]] = relationship(
@@ -125,6 +127,7 @@ class Repository(TimestampMixin, Base):
     default_branch: Mapped[str] = mapped_column(String(255), nullable=False)
     external_repository_id: Mapped[str] = mapped_column(String(255), nullable=False)
     last_synced_commit_sha: Mapped[str | None] = mapped_column(String(64))
+    import_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     workspace: Mapped[Workspace] = relationship(back_populates="repositories")
     sources: Mapped[list["Source"]] = relationship(back_populates="repository", viewonly=True)
     ingestion_runs: Mapped[list["IngestionRun"]] = relationship(back_populates="repository", viewonly=True)
@@ -160,6 +163,7 @@ class Source(TimestampMixin, Base):
     source_kind: Mapped[SourceKind] = mapped_column(Enum(SourceKind, native_enum=False), nullable=False)
     locator: Mapped[str] = mapped_column(String(2048), nullable=False)
     current_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    generation: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     workspace: Mapped[Workspace] = relationship(back_populates="sources", foreign_keys=[workspace_id])
     repository: Mapped[Repository | None] = relationship(back_populates="sources", viewonly=True)
@@ -242,6 +246,8 @@ class IngestionRun(Base):
     status: Mapped[IngestionRunStatus] = mapped_column(
         Enum(IngestionRunStatus, native_enum=False), default=IngestionRunStatus.PROCESSING, nullable=False
     )
+    summary: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    failure_reason: Mapped[str | None] = mapped_column(String(2000))
     started_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     total_items: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
@@ -264,6 +270,8 @@ class IngestionItem(Base):
     )
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ingestion_runs.id", ondelete="CASCADE"), nullable=False)
+    outcome: Mapped[str | None] = mapped_column(String(20))
+    candidate_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     candidate_locator: Mapped[str] = mapped_column(String(2048), nullable=False)
     source_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("sources.id", ondelete="SET NULL"))
     source_version_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -273,6 +281,7 @@ class IngestionItem(Base):
         Enum(IngestionItemStatus, native_enum=False), default=IngestionItemStatus.PENDING, nullable=False
     )
     attempt_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    processing_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     error_code: Mapped[str | None] = mapped_column(String(100))
     failure_reason: Mapped[str | None] = mapped_column(String(2000))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
@@ -302,3 +311,14 @@ def _validate_current_versions(session, flush_context, instances) -> None:
         version = session.get(SourceVersion, source.current_version_id)
         if version is None or version.source_id != source.id:
             raise ValueError("A source's current version must belong to that same source.")
+
+
+class SourceEvent(Base):
+    """Transactional outbox for downstream invalidation and processing."""
+    __tablename__ = "source_events"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("sources.id"), nullable=False)
+    version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utc_now, nullable=False)
